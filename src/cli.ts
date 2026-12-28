@@ -19,7 +19,7 @@ poke test
   --json                print the report as JSON
 
 poke look
-  --states <n>          how many different states to photograph (default 4)
+  --states <n>          how many different states to photograph, files only (default 4)
   --no-ai               only save the pictures
   --model <id>          default claude-haiku-5-5, through your Claude Code login
   --out <dir>           default .poke/look
@@ -64,8 +64,10 @@ const count = (text: string, name: string) => {
   return Number.isInteger(value) && value > 0 ? value : quit(`--${name} needs a whole number above 0, not ${text}`);
 };
 
+const quote = (text: string) => (/^[\w./:@-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
+
 function show(report: Report, options: Options) {
-  const name = relative(process.cwd(), report.file);
+  const name = relative(process.cwd(), report.file).replaceAll("\\", "/");
   const time = `${(report.ms / 1000).toFixed(1)} s`;
   if (report.status === "error") return print(`ERROR ${name}\n${report.error}\n`);
   if (report.status === "pass") return print(`PASS ${name}: ${report.runs} runs, ${report.steps} pokes, ${time}\n`);
@@ -75,9 +77,10 @@ function show(report: Report, options: Options) {
     print(`   ${item.where}: ${item.message}`);
     if (!item.steps.length) print("   steps: just open the page");
     item.steps.forEach((step, at) => print(`   ${at === 0 ? "steps:" : "      "} ${at + 1}. ${step}`));
-    const bug = options.bug ? ` --bug ${options.bug}` : options.plantBug ? " --plant-bug" : "";
-    print(`   again:  poke test ${name}${bug} --rule '${item.rule}: ${item.where.replaceAll("'", "'\\''")}' --replay ${item.replay}\n`);
+    const bug = options.bug ? ` --bug ${quote(options.bug)}` : options.plantBug ? " --plant-bug" : "";
+    print(`   again:  poke test ${quote(name)}${bug} --rule ${quote(`${item.rule}: ${item.where}`)} --replay ${item.replay}\n`);
   });
+  if (report.more) print("There may be more problems: fix these and run it again.\n");
 }
 
 const { values, positionals } = parse();
@@ -88,6 +91,7 @@ if (values.help || !command) {
 }
 
 if (command === "test") {
+  if (values.seed !== undefined && !/^\d+$/.test(values.seed)) quit(`--seed needs a whole number, not ${values.seed}`);
   const options: Options = {
     runs: count(values.runs, "runs"),
     maxSteps: values["max-steps"],
@@ -112,6 +116,7 @@ if (command === "test") {
   process.exit(reports.some(({ status }) => status === "error") ? 3 : reports.some(({ status }) => status === "fail") ? 1 : 0);
 } else if (command === "look") {
   if (targets.length !== 1) quit("poke look needs one file or one address");
+  if (/^https?:/.test(targets[0]!) && (values.bug || values["plant-bug"])) quit("--bug and --plant-bug need a poke file, not an address");
   const { look, showLook } = await import("./look.ts");
   const report = await look(targets[0]!, {
     states: count(values.states, "states"),

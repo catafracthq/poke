@@ -1,3 +1,5 @@
+import { bodies, holdFetch } from "./network.ts";
+
 const KEEP = [
   "setTimeout",
   "clearTimeout",
@@ -22,9 +24,27 @@ const KEEP = [
 
 export async function openDom(url: string) {
   const raw = Object.fromEntries(KEEP.map((name) => [name, (globalThis as any)[name]]));
+  const NativeForm = FormData;
+  const NativeRequest = Request;
   const { GlobalRegistrator } = await import("@happy-dom/global-registrator");
   GlobalRegistrator.register({ url, width: 1280, height: 800, settings: { fetch: { disableSameOriginPolicy: true } } });
   Object.assign(globalThis, raw);
+  class PageRequest extends NativeRequest {
+    constructor(input: any, init?: any) {
+      const body = init?.body;
+      const form = body instanceof FormData;
+      const sent = form ? new NativeForm() : body;
+      if (form) for (const [key, value] of body.entries()) sent.append(key, typeof value === "string" ? value : "(file)");
+      super(input instanceof NativeRequest ? input : new URL(String(input), location.href), init && { ...init, body: sent });
+      if (form) bodies.set(this, body);
+      else if (body == null && bodies.has(input)) bodies.set(this, bodies.get(input));
+    }
+    clone(): any {
+      return new PageRequest(super.clone(), bodies.has(this) ? { body: bodies.get(this) } : undefined);
+    }
+  }
+  Object.assign(globalThis, { Request: PageRequest });
+  holdFetch();
   class Silent extends EventTarget {
     readyState = 0;
     close() {}

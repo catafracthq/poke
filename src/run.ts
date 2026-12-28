@@ -2,7 +2,7 @@ import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { Action } from "./types.ts";
+import type { Action, Problem } from "./types.ts";
 import { words } from "./words.ts";
 
 export interface Options {
@@ -36,6 +36,7 @@ export interface Report {
   steps: number;
   ms: number;
   findings: Finding[];
+  more?: true;
   error?: string;
 }
 
@@ -82,16 +83,15 @@ export function survey(file: string, options: Pick<Options, "bug" | "plantBug">)
   });
 }
 
-function finding(failure: any): Finding {
-  const { name = "", message = "" } = failure.kind;
-  const [rule, ...where] = String(name).split(": ");
+function finding(failure: any): Finding[] {
+  const problems = JSON.parse(failure.kind.message) as Problem[];
   let waiting: string[] | undefined;
   const steps = (failure.steps as any[]).map(({ step, snapshot }) => {
     const text = words(step, waiting);
     waiting = snapshot?.waiting;
     return text;
   });
-  return { rule: rule || failure.kind.kind, where: where.join(": "), message, steps, replay: failure.replayToken };
+  return (steps.length ? problems.slice(0, 1) : problems).map((problem) => ({ ...problem, steps, replay: failure.replayToken }));
 }
 
 const idOf = ({ rule, where }: Finding) => `${rule}: ${where}`;
@@ -115,7 +115,7 @@ async function batch(file: string, args: string[], env: Record<string, string>):
     const error = broken ? `${broken.kind.kind}: ${broken.kind.message ?? JSON.stringify(broken.kind)}` : err || JSON.stringify(report).slice(0, 2000);
     return { ...base, findings: [], error };
   }
-  return { ...base, findings: failures.map(finding) };
+  return { ...base, findings: failures.flatMap(finding) };
 }
 
 export async function runTest(file: string, options: Options): Promise<Report> {
@@ -127,6 +127,7 @@ export async function runTest(file: string, options: Options): Promise<Report> {
   const best = new Map<string, Finding>();
   const total = { runs: 0, steps: 0, id: "" };
   let error: string | undefined;
+  let more = false;
   const keep = (batches: Batch[]) => {
     for (const { runs, steps, id, findings, error: wrong } of batches) {
       total.runs += runs;
@@ -154,10 +155,12 @@ export async function runTest(file: string, options: Options): Promise<Report> {
           return batch(file, [...args, "--runs", runs, "--seed", seed, "--keep-going", "--max-trials", "60"], { ...env, ...extra });
         };
         keep(await Promise.all(Array.from({ length: SEEDS }, (_, index) => run(index))));
+        more = round === ROUNDS - 1 && best.size > before;
       }
     });
   }
+  if (options.replay && error?.includes("changed since")) error = "the page changed, so these steps no longer exist: run poke test on the whole file again";
   const findings = [...best.values()];
   const status = error ? "error" : findings.length ? "fail" : "pass";
-  return { file, id: total.id, status, runs: total.runs, steps: total.steps, ms: Math.round(performance.now() - start), findings, ...(error ? { error } : {}) };
+  return { file, id: total.id, status, runs: total.runs, steps: total.steps, ms: Math.round(performance.now() - start), findings, ...(more ? { more } : {}), ...(error ? { error } : {}) };
 }

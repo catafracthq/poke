@@ -7,9 +7,9 @@ const dir = join(import.meta.dir, "rules");
 const files = readdirSync(dir).filter((name) => name.endsWith(".poke.tsx"));
 const renamed: Record<string, string> = { "required-field-is-sent": "required-field-is-marked" };
 
-describe.each(files)("%s", (name) => {
+describe.concurrent.each(files)("%s", (name) => {
   const file = join(dir, name);
-  const rule = name.replace(".poke.tsx", "");
+  const rule = name.split(".")[0]!;
 
   test("passes when the page is healthy", async () => {
     const report = await runTest(file, { runs: 60 });

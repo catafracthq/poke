@@ -1,8 +1,8 @@
 import { appendFileSync } from "node:fs";
 import { assert, choice, g, generated, host, test } from "@anomaly/tear/mbt";
 import { openDom, stubModules } from "./dom.ts";
-import { findConfig, loadPoke, moduleFiles } from "./load.ts";
-import { Session } from "./session.ts";
+import { fileAt, findConfig, loadPoke, moduleFiles } from "./load.ts";
+import { RULES, Session } from "./session.ts";
 import type { Action, FieldInfo, Snapshot } from "./types.ts";
 
 const env = (name: string) => process.env[name] || undefined;
@@ -12,16 +12,19 @@ const list = (name: string) => JSON.parse(env(name) ?? "null") as string[] | nul
 
 const { dir, config } = await findConfig(file);
 Object.assign(process.env, config.env);
-await openDom("http://app.test/");
+await openDom("https://app.test/");
 stubModules(moduleFiles(dir, config));
-if (config.setup) await import(Bun.resolveSync(config.setup, dir));
+if (config.setup) await import(fileAt(dir, config.setup));
 const spec = await loadPoke(file);
 const only = list("POKE_RULES");
+const names = [...RULES, ...Object.keys(spec.rules ?? {})];
+const wrong = only?.find((item) => !names.some((name) => item === name || item.startsWith(`${name}: `)));
+if (wrong) throw new Error(`unknown rule ${wrong}`);
 const known = new Set(list("POKE_KNOWN") ?? []);
 const alive = new Set(list("POKE_ALIVE") ?? []);
 
 let session: Session | undefined;
-process.on("unhandledRejection", (error) => session?.error(error));
+const rejected = (error: unknown) => session?.error(error);
 process.on("uncaughtException", (error) => session?.error(error));
 
 interface App {
@@ -45,6 +48,7 @@ const ui = host<App, Action, null, Snapshot>({
         await pause();
       },
     };
+    process.removeAllListeners("unhandledRejection").on("unhandledRejection", rejected);
     session = new Session(spec, clock, alive, only, known);
     await session.open(ctx.bug);
     session.remember();
@@ -111,7 +115,8 @@ export default test<Action, undefined, { ui: typeof ui }>({
   choices: (w) => choices(w.snapshots.ui) as any,
   act: (w, action) => void w.hosts.ui.send(action),
   check(w) {
-    const [problem] = w.snapshots.ui.problems;
-    if (problem) assert(false, `${problem.rule}: ${problem.where}`, problem.message);
+    const { problems } = w.snapshots.ui;
+    const [problem] = problems;
+    if (problem) assert(false, `${problem.rule}: ${problem.where}`, JSON.stringify(problems));
   },
 });

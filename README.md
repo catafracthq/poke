@@ -58,7 +58,7 @@ export default poke({
 | `values` | What to type in a field, by its name: `{ Code: ["A-1", ""] }` |
 | `main` | Names of main buttons that Poke cannot recognise by itself |
 | `rules` | Your own checks: `{ "total-adds-up": ({ root, text }) => problem or null }` |
-| `ignore` | `"rule"`, or `{ rule, where }` with a string or a regular expression |
+| `ignore` | A list of what is fine: `["loading-ends", { rule: "click-does-something", where: /Help/ }]`. `where` is a string or a regular expression |
 | `maxSteps` | How many pokes in one run. Default 16 |
 | `bug` | The name of a bug you plant on purpose. See below |
 
@@ -68,7 +68,7 @@ export default poke({
 
 **2. Tear inside.** Poke is a Tear test under the hood. Tear picks the steps, owns the clock, shrinks failures and replays them. That is how Poke finds double clicks that send twice and old answers that replace new ones.
 
-**3. Pictures: `poke look`.** Rules cannot see ugly. `poke look` takes the most different states that `poke test` can reach, photographs them in Chromium at desktop and phone size, and asks Claude Haiku what is visibly broken. It uses the Claude Code login on your machine, so there is no API key. It also measures two things exactly, without AI: text hidden behind something, and a wrong field that looks like any other field.
+**3. Pictures: `poke look`.** Rules cannot see ugly. `poke look` takes the most different states that `poke test` can reach, photographs them in Chromium at desktop and phone size, and asks Claude Haiku what is visibly broken. It uses the Claude Code login on your machine, so there is no API key. It also measures two things without AI: text hidden behind something, and a wrong field that looks like any other field. Errors inside the browser are in the report too.
 
 ```sh
 poke look form.poke.tsx               # needs Chromium: bunx playwright install chromium
@@ -76,7 +76,7 @@ poke look form.poke.tsx --no-ai       # only pictures and measurements
 poke look http://localhost:3000/login # a page that is already running
 ```
 
-The pictures are sent to Claude. Use fake data. Haiku can be wrong, so `poke look` reports and never fails a build: it exits 0.
+The pictures are sent to Claude. Use fake data. Haiku can be wrong, so `poke look` reports and never fails a build: it exits 0, or 3 when it could not run or Claude did not answer.
 
 ## The rules
 
@@ -124,6 +124,8 @@ export default config({
 
 - It pokes what you mount: a form, a dialog, a page component. Server components and real routes need a browser.
 - It holds `fetch`. `XMLHttpRequest` throws, WebSockets stay silent.
+- Your file is loaded once and mounted many times. If you keep data in a module, such as a global store, reset it in `mount`.
+- Pictures show images you import. Files from a public folder, such as `/logo.png`, are missing.
 - `poke test` has no layout: it cannot know that something is too small or off the screen. That is what `poke look` is for.
 - Clickable `<div>`s without a role are not found. A keyboard cannot find them either.
 - Poking is random. A pass means nothing broke in this many runs, not that nothing can break. Use `--runs` and `--seed` to look further.
@@ -137,5 +139,5 @@ export default config({
 
 ```sh
 bun run check
-bun test test
+bun run test
 ```

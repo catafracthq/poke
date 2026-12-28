@@ -52,3 +52,18 @@ test("a request the fake server does not know is reported", async () => {
   expect((await call).status).toBe(404);
   expect(net.unknown).toEqual(["GET /who?x=1"]);
 });
+
+test("a Request works like in a browser: short addresses and form data", async () => {
+  const bodies: any[] = [];
+  const net = make(({ path, body }: any) => (bodies.push([path, body]), {}));
+  const form = new FormData();
+  form.append("name", "Ana");
+  void net.fetch(new Request("/api/people", { method: "POST", body: form }));
+  void net.fetch(new Request(new Request("/api/people", { method: "POST", body: form }).clone()));
+  await net.finish("answer", 0);
+  await net.finish("answer", 0);
+  expect(bodies).toEqual([
+    ["/api/people", { name: "Ana" }],
+    ["/api/people", { name: "Ana" }],
+  ]);
+});

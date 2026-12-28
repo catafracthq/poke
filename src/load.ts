@@ -12,11 +12,19 @@ export async function findConfig(file: string): Promise<{ dir: string; config: P
   }
 }
 
+export function fileAt(dir: string, target: string): string {
+  try {
+    return Bun.resolveSync(target, dir);
+  } catch {
+    return Bun.resolveSync(`./${target}`, dir);
+  }
+}
+
 export function moduleFiles(dir: string, config: PokeConfig): Record<string, string> {
   return Object.fromEntries(
     Object.entries(config.modules ?? {}).map(([name, target]) => {
       if (target.startsWith("@catafracthq/poke/")) return [name, resolve(import.meta.dir, `${target.slice("@catafracthq/poke/".length)}.ts`)];
-      return [name, target.startsWith(".") ? resolve(dir, target) : Bun.resolveSync(target, dir)];
+      return [name, target.startsWith(".") ? resolve(dir, target) : fileAt(dir, target)];
     }),
   );
 }

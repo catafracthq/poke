@@ -78,3 +78,18 @@ test("Enter sends a form through its button, and never through a disabled one", 
   await page.perform(driver(), { do: "enter", on: 'field "a"' });
   expect(sent).toBe(1);
 });
+
+test("a stylesheet can hide things and show them again", () => {
+  document.head.innerHTML = `<style>
+    .modal { display: none } .modal.open { display: block }
+    .veil { visibility: hidden } .veil .back { visibility: visible }
+    p::before { display: none }
+    @media (min-width: 100px) { .wide { display: none } }
+  </style>`;
+  document.body.innerHTML = `
+    <div class="modal"><button>Closed</button></div><div class="modal open"><button>Open</button></div>
+    <div class="veil"><button>Veiled</button><button class="back">Back</button></div>
+    <div class="wide"><button>Wide</button></div>
+    <div style="visibility: hidden"><button>Inline</button></div><p><button>Plain</button></p>`;
+  expect(keys()).toEqual(['button "Open"', 'button "Back"', 'button "Plain"']);
+});

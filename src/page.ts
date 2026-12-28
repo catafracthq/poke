@@ -31,42 +31,17 @@ const clean = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, 
 
 type Seen = Map<Element, boolean>;
 
-const fake = "happyDOM" in globalThis;
-let sheetsKey = "";
-let hiders: { display: string; visibility: string } = { display: "", visibility: "" };
-
-function hidingRules(doc: Document) {
-  const sheets = [...doc.styleSheets];
-  const key = sheets.map((sheet) => sheet.cssRules.length).join();
-  if (key === sheetsKey) return hiders;
-  sheetsKey = key;
-  const rules = sheets.flatMap((sheet) => [...sheet.cssRules]) as CSSStyleRule[];
-  const pick = (property: "display" | "visibility", value: string) =>
-    rules
-      .filter((rule) => rule.style?.[property] === value)
-      .map((rule) => rule.selectorText)
-      .join(",");
-  hiders = { display: pick("display", "none"), visibility: pick("visibility", "hidden") };
-  return hiders;
-}
-
-function styledAs(el: Element, property: "display" | "visibility", value: string): boolean {
-  if (!fake) return getComputedStyle(el)[property] === value;
-  if ((el as HTMLElement).style?.[property] === value) return true;
-  const selector = hidingRules(el.ownerDocument)[property];
-  return selector !== "" && el.matches(selector);
-}
-
+export const isFake = () => "happyDOM" in globalThis;
 function displayed(el: Element, seen: Seen): boolean {
   const known = seen.get(el);
   if (known !== undefined) return known;
-  const answer = !styledAs(el, "display", "none") && !el.matches(HIDDEN) && (el.parentElement === null || displayed(el.parentElement, seen));
+  const answer = getComputedStyle(el).display !== "none" && !el.matches(HIDDEN) && (el.parentElement === null || displayed(el.parentElement, seen));
   seen.set(el, answer);
   return answer;
 }
 
 export function visible(el: Element, seen: Seen = new Map()): boolean {
-  return displayed(el, seen) && !styledAs(el, "visibility", "hidden");
+  return displayed(el, seen) && getComputedStyle(el).visibility !== "hidden";
 }
 
 function spoken(el: Element): string {
@@ -172,6 +147,15 @@ export function isSubmit(el: HTMLElement): boolean {
   return el instanceof HTMLInputElement && el.type === "submit";
 }
 
+export function enterSends(el: HTMLElement): { form: HTMLFormElement; button?: HTMLElement } | null {
+  const form = (el as HTMLInputElement).form;
+  if (!form || el.tagName === "TEXTAREA") return null;
+  const items = [...form.elements] as HTMLElement[];
+  const button = items.find(isSubmit);
+  if (button) return isOff(button) ? null : { form, button };
+  return items.filter((item) => item.matches("input")).length === 1 ? { form } : null;
+}
+
 export function valuesFor(el: HTMLInputElement | HTMLTextAreaElement, own?: string[]): string[] {
   if (own) return own;
   const type = el instanceof HTMLInputElement ? el.type : "textarea";
@@ -255,11 +239,10 @@ export async function perform(driver: Driver, action: Action): Promise<void> {
     case "enter": {
       const { el } = find(action.on);
       el.focus();
-      const form = (el as HTMLInputElement).form;
-      if (!press(el, "Enter") || el.tagName === "TEXTAREA" || !form) return;
-      const button = [...form.elements].find((item) => isSubmit(item as HTMLElement)) as HTMLElement | undefined;
-      if (button && !isOff(button)) button.click();
-      else if (!button && [...form.elements].filter((item) => item.matches("input")).length === 1) form.requestSubmit();
+      if (!press(el, "Enter")) return;
+      const send = enterSends(el);
+      if (send?.button) send.button.click();
+      else send?.form.requestSubmit();
       return;
     }
     case "escape":

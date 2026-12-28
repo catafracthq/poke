@@ -1,9 +1,20 @@
 import type { ApiRequest, Poke } from "./types.ts";
 
+export const bodies = new WeakMap<Request, unknown>();
+export const wire: { fetch: typeof fetch | null } = { fetch: null };
+
+export function holdFetch() {
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => (wire.fetch ? wire.fetch(input, init) : Promise.reject(new TypeError("Failed to fetch")))) as typeof fetch;
+}
+
 export interface Call extends ApiRequest {
   id: number;
   by: string;
   turn: number;
+  press: number;
+  at: number;
+  value: string | null;
+  failed?: boolean;
   textBefore: Set<string>;
   resolve(response: Response): void;
   reject(error: unknown): void;
@@ -40,6 +51,9 @@ export class Network {
   unknown: string[] = [];
   by = "";
   turn = 0;
+  press = 0;
+  value: string | null = null;
+  heard = "";
   textNow = new Set<string>();
   private state: unknown;
 
@@ -60,14 +74,17 @@ export class Network {
         path: url.pathname,
         query: Object.fromEntries(url.searchParams),
         headers: Object.fromEntries(new Headers(init.headers ?? request?.headers)),
-        body: readBody(init.body),
+        body: readBody(init.body ?? (request && bodies.get(request))),
         by: this.by,
         turn: this.turn,
+        press: this.press,
+        at: Date.now(),
+        value: this.value,
         textBefore: this.textNow,
         resolve,
         reject,
       };
-      if (request?.body && init.body == null) {
+      if (request?.body && init.body == null && !bodies.has(request)) {
         void request
           .clone()
           .text()
@@ -91,6 +108,7 @@ export class Network {
 
   async finish(how: "answer" | "fail" | "cut", index: number): Promise<Call> {
     const call = this.take(index);
+    call.failed = how !== "answer";
     if (how === "cut") {
       call.reject(new TypeError("Failed to fetch"));
       return call;
@@ -101,6 +119,7 @@ export class Network {
     }
     const { method, url, path, query, headers, body } = call;
     const result = await this.spec.api?.({ method, url, path, query, headers, body }, this.state);
+    if (result !== undefined && !(result instanceof Response)) this.heard += JSON.stringify(result);
     if (result === undefined) this.unknown.push(label(call));
     if (result === undefined) call.resolve(Response.json({ error: "Not Found" }, { status: 404 }));
     else call.resolve(result instanceof Response ? result : Response.json(result));

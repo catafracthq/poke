@@ -1,5 +1,5 @@
-import { changesData, label, Network, type Call } from "./network.ts";
-import { controls, hasDialog, inDialog, isEmpty, isSubmit, labelText, perform, scopeOf, texts, valuesFor, visible, type Control } from "./page.ts";
+import { changesData, label, Network, wire, type Call } from "./network.ts";
+import { controls, enterSends, isFake, hasDialog, inDialog, isEmpty, isSubmit, labelText, nameOf, perform, scopeOf, texts, valuesFor, visible, type Control } from "./page.ts";
 import type { Action, Poke, Problem, Snapshot } from "./types.ts";
 
 export interface Clock {
@@ -24,7 +24,23 @@ export const RULES = [
 const ALERTS = "[role='alert'],[role='status'],[aria-live='polite'],[aria-live='assertive']";
 const FIELDS = "input,select,textarea,[contenteditable='true']";
 const NOT_REASONS = "label,button,a,select,option,legend,h1,h2,h3,h4,h5,h6";
-const BUSY = /^(loading|saving|sending|cargando|guardando|enviando)\b|(…|\.\.\.)$/i;
+const DOTS = /(…|\.\.\.)$/;
+const BUSY = /^(loading|saving|sending|cargando|guardando|enviando)\b/i;
+const DOING = /^((?!(some|any|every|no)thing\b)\p{L}+(ing|ando|iendo)|please wait|one moment|un momento|espera|espere)(?!\p{L})/iu;
+const FAILED = /\b(fail\w*|errors?|couldn[’']?t|could not|cannot|can[’']?t|didn[’']?t|did not|not|wrong|try again|fall[oóa]\w*|no se pudo|int[eé]nta\w*)(?!\p{L})/iu;
+const isBusy = (text: string) => !FAILED.test(text) && (DOTS.test(text) ? BUSY.test(text) || DOING.test(text) : BUSY.test(text) && text.split(" ").length <= 4);
+
+const EMPTY = /required|missing|empty|blank|fill|enter|this field|obligatori|vac[ií]o|falta|complet|escrib|este campo/i;
+
+const TO_TOP = /\b(top|arriba|inicio)\b/i;
+const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+const still = (text: string) => text.replace(/\d+/g, "0");
+const shape = ({ path, value }: Call) =>
+  path
+    .split("/")
+    .slice(1)
+    .map((part) => (/\d/.test(part) || decodeURIComponent(part) === value ? ":id" : part))
+    .join("/");
 
 const minus = (list: string[], ...known: Iterable<string>[]) => {
   const all = new Set(known.flatMap((set) => [...set]));
@@ -61,7 +77,6 @@ export class Session {
   private errors: string[] = [];
   private touched = new WeakSet<Element>();
   private marked = new Set<string>();
-  private lastEdit = 0;
   private failureText = new Set<string>();
   private stop: void | (() => void) = undefined;
   private undo: (() => void)[] = [];
@@ -82,6 +97,20 @@ export class Session {
     const head = new Set(document.head.childNodes);
     this.undo.push(() => [...document.head.childNodes].filter((node) => !head.has(node)).forEach((node) => node.remove()));
     document.body.replaceChildren(this.root);
+    const cookies = document.cookie.split("; ").filter(Boolean);
+    this.undo.push(() => {
+      for (const item of document.cookie.split("; ")) document.cookie = `${item.split("=")[0]}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/`;
+      for (const item of cookies) document.cookie = `${item}; path=/`;
+    });
+    const { title } = document;
+    this.undo.push(() => void (document.title = title));
+    for (const el of [document.documentElement, document.body]) {
+      const old = [...el.attributes].map(({ name, value }) => [name, value] as const);
+      this.undo.push(() => {
+        for (const { name } of [...el.attributes]) el.removeAttribute(name);
+        for (const [name, value] of old) el.setAttribute(name, value);
+      });
+    }
     localStorage.clear();
     sessionStorage.clear();
     history.replaceState(null, "", this.spec.url ?? "/");
@@ -96,6 +125,8 @@ export class Session {
     for (const undo of this.undo.reverse()) undo();
     document.body.replaceChildren();
   }
+
+  failures = () => [...this.errors];
 
   error(error: unknown) {
     if ((error as Error)?.name === "AbortError") return;
@@ -119,6 +150,22 @@ export class Session {
       return result;
     };
     this.swap(globalThis, "fetch", this.network.fetch);
+    wire.fetch = this.network.fetch as typeof fetch;
+    this.undo.push(() => void (wire.fetch = null));
+    const guard = (run: unknown) => {
+      if (typeof run !== "function") return run;
+      return (...args: unknown[]) => {
+        try {
+          return run(...args);
+        } catch (error) {
+          this.error(error);
+        }
+      };
+    };
+    for (const name of ["setTimeout", "setInterval", "setImmediate", "queueMicrotask"] as const) {
+      const real = globalThis[name] as any;
+      if (real) this.swap(globalThis, name, (run: unknown, ...rest: unknown[]) => real(guard(run), ...rest));
+    }
     this.swap(globalThis, "reportError", (error: unknown) => this.error(error));
     this.swap(globalThis, "open", effect("open", null));
     this.swap(globalThis, "alert", effect("alert"));
@@ -126,6 +173,21 @@ export class Session {
     this.swap(globalThis, "prompt", effect("prompt", "Ana"));
     this.swap(globalThis, "print", effect("print"));
     this.swap(Element.prototype, "scrollIntoView", effect("scroll"));
+    const also = (target: any, key: string, name: string) => {
+      const real = target[key];
+      const { effects } = this;
+      this.swap(target, key, function (this: unknown, ...args: unknown[]) {
+        effects.push(name);
+        return real.apply(this, args);
+      });
+    };
+    for (const key of ["scroll", "scrollTo", "scrollBy"]) {
+      also(Element.prototype, key, "scroll");
+      also(globalThis, key, "scroll");
+    }
+    for (const key of ["back", "forward", "go"]) also(history, key, "leave");
+    also(HTMLMediaElement.prototype, "play", "play");
+    if (isFake()) this.fakeFiles();
     this.swap(navigator, "clipboard", { writeText: async () => void this.effects.push("copy"), readText: async () => "" });
     const leave = (event: Event, what: string) => {
       if (event.defaultPrevented) return;
@@ -136,19 +198,41 @@ export class Session {
       if ((event.target as Element).matches?.("input[type='file']")) this.effects.push("file");
     }, true);
     this.on("click", (event) => {
+      const opener = (event.target as Element).closest?.("[popovertarget]");
+      if (opener && !event.defaultPrevented && document.getElementById(opener.getAttribute("popovertarget")!)) this.effects.push("popover");
+    });
+    this.on("click", (event) => {
       const link = (event.target as Element).closest?.("a[href]") as HTMLAnchorElement | null;
-      if (link && link.getAttribute("href") !== "#") leave(event, "leave");
+      if (!link) return;
+      if (link.getAttribute("href") !== "#") leave(event, "leave");
+      else if (!event.defaultPrevented && TO_TOP.test(nameOf(link))) this.effects.push("scroll");
     });
     this.on("submit", (event) => leave(event, "send"));
     this.on("invalid", () => this.effects.push("bubble"), true);
     this.on("error", (event) => event.error && this.error(event.error));
   }
 
+  private fakeFiles() {
+    const { effects } = this;
+    let files = 0;
+    this.swap(location, "reload", () => void effects.push("leave"));
+    this.swap(URL, "createObjectURL", () => `blob:https://app.test/${++files}`);
+    this.swap(URL, "revokeObjectURL", () => {});
+    const send = HTMLAnchorElement.prototype.dispatchEvent;
+    this.swap(HTMLAnchorElement.prototype, "dispatchEvent", function (this: HTMLAnchorElement, event: Event) {
+      if (event.type !== "click" || this.isConnected) return send.call(this, event);
+      const go = HTMLElement.prototype.dispatchEvent.call(this, event);
+      if (go) effects.push("leave");
+      return go;
+    });
+  }
+
   private look(): Look {
     const values = [...document.querySelectorAll<HTMLInputElement>("input,select,textarea")].map((el) => `${el.value}|${el.checked}`);
     const { started, waiting } = this.network;
+    for (const el of document.querySelectorAll("*")) if (el.scrollLeft || el.scrollTop) values.push(`${el.scrollLeft}|${el.scrollTop}`);
     return {
-      html: [document.body.innerHTML, document.title, location.href, values, this.effects.length, started.length, waiting.length].join("\n"),
+      html: [document.body.innerHTML, document.title, location.href.replace(/#$/, ""), values, this.effects.length, started.length, waiting.length].join("\n"),
       text: texts(document.body),
     };
   }
@@ -166,8 +250,23 @@ export class Session {
     return false;
   }
 
+  private errorsBefore = 0;
+  private effectsBefore = 0;
+  private double: { on: string; turn: number; done: boolean } | null = null;
+
+  private since(name: string) {
+    return this.effects.slice(this.effectsBefore).includes(name);
+  }
+
   async act(action: Action) {
+    await this.step(action);
+    this.checkDouble();
+  }
+
+  private async step(action: Action) {
     this.steps = [];
+    this.errorsBefore = this.errors.length;
+    this.effectsBefore = this.effects.length;
     const before = this.look();
     const startedBefore = this.network.started.length;
     this.network.textNow = new Set(before.text);
@@ -177,6 +276,7 @@ export class Session {
     }
     if (action.do === "answer all") {
       for (let left = this.network.waiting.length; left > 0 && this.network.waiting.length; left--) {
+        this.network.textNow = this.network.waiting[0]!.textBefore;
         await this.network.finish("answer", 0);
         await this.clock.pause();
       }
@@ -185,25 +285,27 @@ export class Session {
     if (action.do === "answer" || action.do === "fail" || action.do === "cut") {
       const call = this.network.waiting[action.call];
       const older = this.newerAnswered(call);
+      if (call) this.network.textNow = call.textBefore;
       const done = await this.network.finish(action.do, action.call);
       await this.clock.pause();
+      this.shown.set(done.id, minus(texts(document.body), before.text));
       if (action.do !== "answer") await this.checkFailure(done, before);
-      else if (older) this.checkLate(done, older, before);
+      if (older) this.checkLate(done, older, before);
       return;
     }
     const target = "on" in action ? controls(document).find((control) => control.key === action.on) : undefined;
     if (action.do !== "escape") this.network.by = "on" in action ? `${action.do === "type" || action.do === "pick" ? "use" : action.do} ${action.on}` : action.do;
     if (action.do !== "escape") this.network.turn++;
-    if (action.do === "type" || action.do === "pick" || action.do === "fill") this.lastEdit = this.network.turn;
+    if (action.do !== "escape") this.network.value = "value" in action ? action.value : null;
+    if (action.do === "double click") this.double = { on: action.on, turn: this.network.turn, done: false };
     const required = target ? this.requiredFor(target, action) : [];
     if (target) this.touched.add(scopeOf(target.el));
     if (action.do === "fill") for (const form of document.querySelectorAll("form,dialog,[role='dialog']")) this.touched.add(form);
     if (action.do === "fill") this.touched.add(document.body);
     const current = target && this.isCurrent(target.el);
-    await perform({ document, pause: () => this.clock.pause(), values: this.spec.values }, action);
+    await perform({ document, pause: () => this.clock.pause().then(() => void this.network.press++), values: this.spec.values }, action);
     await this.clock.pause();
     const fresh = this.network.started.slice(startedBefore);
-    if (action.do === "double click") this.checkDouble(action.on, fresh);
     if (required.length) await this.checkRequired(required, fresh, before);
     if (action.do === "click" && target && !current) await this.checkClick(target, before);
   }
@@ -216,26 +318,47 @@ export class Session {
   private async checkClick(target: Control, before: Look) {
     const waiting = this.network.waiting.length > 0;
     const changed = () => this.look().html !== before.html || (document.activeElement !== target.el && document.activeElement !== document.body && document.activeElement !== null);
-    if (await this.later(changed, 1000)) this.alive.add(target.key);
+    if (changed() || (await this.changedLater(changed, before))) this.alive.add(target.key);
     else if (!waiting && !this.quietClicks.has(target.key) && !this.quietClicks.has("*")) this.add("click-does-something", target.key, "a click changes nothing on the page");
   }
 
-  private checkDouble(where: string, fresh: Call[]) {
-    const sent = fresh.filter(changesData).map((call) => `${label(call)} ${JSON.stringify(call.body)}`);
-    const twice = sent.find((item, index) => sent.indexOf(item) !== index);
-    if (twice) this.add("double-click-sends-once", where, `a double click sends the same request twice: ${twice.slice(0, 200)}`);
+  private async changedLater(changed: () => boolean, before: Look) {
+    await this.clock.advance(1000);
+    if (!changed()) return false;
+    const first = this.look();
+    if (still(first.html) !== still(before.html)) return true;
+    const numbers = (look: Look) => look.html.match(/\d+/g) ?? [];
+    await this.clock.advance(1000);
+    const [a, b, c] = [numbers(before), numbers(first), numbers(this.look())];
+    return a.length !== c.length || a.some((item, at) => item !== b[at] && b[at] === c[at]);
+  }
+
+  private checkDouble() {
+    const { double } = this;
+    if (!double || double.done) return;
+    const sent = this.network.started.filter((call) => changesData(call) && call.turn === double.turn && call.by === `double click ${double.on}`);
+    const text = (call: Call) => `${label(call)} ${JSON.stringify(call.body)}`;
+    const plain = (call: Call) => text(call).replace(UUID, (id) => (this.network.heard.includes(id) ? id : "<id>"));
+    const twice = sent.find((call, index) =>
+      sent.slice(0, index).some((old) => !old.failed && old.at === call.at && (text(old) === text(call) || (old.press !== call.press && plain(old) === plain(call)))),
+    );
+    if (!twice) return;
+    double.done = true;
+    this.add("double-click-sends-once", double.on, `a double click sends the same request twice: ${text(twice).slice(0, 200)}`);
   }
 
   private newerAnswered(call: Call | undefined): Call | undefined {
     if (!call || changesData(call) || !call.by.startsWith("use ")) return;
-    return this.network.answered.find((other) => other.id > call.id && other.by === call.by && other.method === call.method && other.path === call.path && other.url !== call.url);
+    const alike = (other: Call) => other.by === call.by && other.method === call.method && shape(other) === shape(call);
+    if (this.network.started.findLast(alike)?.url === call.url) return;
+    return this.network.answered.find((other) => other.turn > call.turn && alike(other) && other.url !== call.url);
   }
 
   private race(): Snapshot["race"] {
     const { waiting, by } = this.network;
     const old = waiting.findIndex((call) => this.newerAnswered(call));
     if (old >= 0) return { again: null, call: old };
-    const twins = waiting.filter((call) => call.by.startsWith("use ") && waiting.some((other) => other.id !== call.id && other.by === call.by && other.path === call.path && other.url !== call.url));
+    const twins = waiting.filter((call) => call.by.startsWith("use ") && waiting.some((other) => other.turn !== call.turn && other.by === call.by && shape(other) === shape(call) && other.url !== call.url));
     if (twins.length) return { again: null, call: waiting.indexOf(twins.at(-1)!) };
     const typing = by.startsWith("use ") && waiting.some((call) => call.by === by && !changesData(call));
     return { again: typing ? by.slice(4) : null, call: null };
@@ -243,30 +366,35 @@ export class Session {
 
   private checkLate(old: Call, newer: Call, before: Look) {
     const now = texts(document.body);
-    if (now.join("\n") !== before.text.join("\n")) {
-      this.add("late-answer-is-ignored", `${old.method} ${old.path}`, `the late answer to ${label(old)} replaced the answer to the newer ${label(newer)}`);
+    if (this.shown.get(newer.id)?.some((text) => before.text.includes(text) && !now.includes(text))) {
+      this.add("late-answer-is-ignored", `${old.method} /${shape(old)}`, `the late answer to ${label(old)} replaced the answer to the newer ${label(newer)}`);
     }
   }
 
   private async checkFailure(call: Call, before: Look) {
+    const start = Date.now();
     const attempts = this.network.started.length;
     const retried = () => this.network.started.slice(attempts).some((other) => other.method === call.method && other.path === call.path);
     const newer = () => this.network.started.some((other) => other.id > call.id && other.method === call.method && other.path === call.path);
     const said = () => {
       const now = texts(document.body);
-      const fresh = minus(now, call.textBefore, before.text).filter((text) => !BUSY.test(text));
+      const same = Date.now() === start;
+      const old = new Set([...call.textBefore, ...before.text].map(still));
+      const fresh = minus(now, call.textBefore, before.text).filter((text) => !isBusy(text) && (same || !old.has(still(text))));
       for (const text of fresh) this.failureText.add(text);
-      return fresh.length > 0 || now.some((text) => this.failureText.has(text)) || this.errors.length > 0 || this.effects.at(-1) === "alert";
+      return fresh.length > 0 || now.some((text) => this.failureText.has(text)) || this.errors.length > this.errorsBefore || this.since("alert");
     };
-    const movedOn = /^(use |fill)/.test(call.by) && this.lastEdit > call.turn;
-    if (!changesData(call) && (newer() || movedOn)) return void said();
+    const movedOn = this.network.turn > call.turn;
+    const replaced = /^(use |fill)/.test(call.by) && newer();
+    if (replaced || (!changesData(call) && (newer() || movedOn))) return void said();
     if (await this.later(() => said() || retried(), 1000, 10_000, 20_000)) return;
     this.add("failed-request-says-so", `${call.method} ${call.path}`, `${label(call)} failed and the page shows no message`);
   }
 
   private requiredFor(target: Control, action: Action): Control[] {
-    const submits = action.do === "click" ? this.isMain(target) : action.do === "enter" && (target.el as HTMLInputElement).form !== null && target.el.tagName !== "TEXTAREA";
-    if (!submits) return [];
+    const submits = action.do === "click" ? this.isMain(target) : action.do === "enter" && enterSends(target.el) !== null;
+    const sender = action.do === "enter" ? enterSends(target.el)?.button : target.el;
+    if (!submits || sender?.hasAttribute("formnovalidate")) return [];
     const scope = scopeOf(target.el);
     return controls(document).filter(
       ({ el, off, kind }) => !off && ["field", "list", "box"].includes(kind) && scope.contains(el) && this.isRequired(el) && isEmpty(el) && el.matches("input,select,textarea"),
@@ -280,7 +408,10 @@ export class Session {
 
   private dressing(el: HTMLElement) {
     const box = el.closest("label")?.parentElement ?? el.parentElement;
-    return `${el.className}|${el.getAttribute("style")}|${box?.className}|${box?.getAttribute("style")}|${box ? texts(box) : ""}`;
+    const whole = box?.matches("form,dialog,[role='dialog'],body");
+    const next = (el.closest("label") ?? el).nextElementSibling;
+    const said = !box ? "" : !whole ? texts(box) : next && !next.matches(NOT_REASONS) && !next.querySelector(FIELDS) ? texts(next).filter((text) => EMPTY.test(text)) : "";
+    return `${el.className}|${el.getAttribute("style")}|${box?.className}|${box?.getAttribute("style")}|${said}`;
   }
 
   private async checkRequired(required: Control[], fresh: Call[], before: Look) {
@@ -290,13 +421,16 @@ export class Session {
       this.add("required-field-is-marked", first.key, `${label(sent)} was sent while this required field is empty`);
       return;
     }
-    const bubbled = () => this.effects.at(-1) === "bubble";
+    const bubbled = () => this.since("bubble");
     const isMarked = ({ el, key, name }: Control) => {
       if (!el.isConnected || !visible(el) || bubbled()) return true;
       if (el.matches("[aria-invalid='true'],[data-invalid]")) return true;
       const plain = name.replace(/\W+$/, "").toLowerCase();
-      const mentions = minus(texts(document.body), before.text).some((text) => plain && text.toLowerCase().includes(plain));
-      if (mentions || this.styles.get(key) !== this.dressing(el)) this.marked.add(key);
+      const first = this.styles.get(key)?.text ?? before.text;
+      const now = texts(document.body);
+      const told = (list: string[]) => list.filter((text) => plain && text.toLowerCase().includes(plain));
+      const mentions = told(now).length > told(first).length || told(minus(now, first)).length > 0;
+      if (mentions || this.styles.get(key)?.look !== this.dressing(el)) this.marked.add(key);
       return this.marked.has(key);
     };
     await this.later(() => required.every(isMarked), 1000);
@@ -305,19 +439,19 @@ export class Session {
     }
   }
 
-  private styles = new Map<string, string>();
+  private styles = new Map<string, { look: string; text: string[] }>();
+  private shown = new Map<number, string[]>();
 
   private seen = new Set<string>();
   private fresh = new Set<string>();
 
   remember() {
-    this.styles.clear();
     const keys = controls(document).filter(clickable).map(({ key }) => key);
     const fresh = keys.filter((key) => !this.seen.has(key));
     if (this.seen.size === 0) this.fresh.clear();
     else if (fresh.length) this.fresh = new Set(fresh);
     this.seen = new Set(keys);
-    for (const { el, key } of controls(document)) if (this.isRequired(el)) this.styles.set(key, this.dressing(el));
+    for (const { el, key } of controls(document)) if (this.isRequired(el) && !this.styles.has(key)) this.styles.set(key, { look: this.dressing(el), text: texts(document.body) });
   }
 
   private isMain({ el, name, kind }: Control): boolean {
@@ -345,6 +479,8 @@ export class Session {
     for (const near of [el.previousElementSibling, el.nextElementSibling]) {
       if (near && !near.matches(NOT_REASONS) && !near.querySelector(FIELDS) && texts(near, NOT_REASONS).length) return true;
     }
+    const fields = [...scope.querySelectorAll<HTMLInputElement>(FIELDS)].filter((field) => visible(field) && field.type !== "hidden");
+    if (fields.length === 1 && fields[0]!.placeholder && fields[0]!.value?.trim() === "") return true;
     for (let box = el.parentElement; box && box !== scope && !box.querySelector(FIELDS); box = box.parentElement) {
       if (texts(box, NOT_REASONS).length) return true;
       for (const near of [box.previousElementSibling, box.nextElementSibling]) {
@@ -369,7 +505,7 @@ export class Session {
     }
     const last = this.network.started.at(-1);
     if (last && idle) {
-      const stuck = minus(text, last.textBefore).find((item) => BUSY.test(item));
+      const stuck = minus(text, last.textBefore).find((item) => isBusy(item));
       const spinner = [...document.querySelectorAll("[aria-busy='true'],[role='progressbar']:not([aria-valuenow])")].some((item) => visible(item));
       if ((stuck || spinner) && this.settled) say("loading-ends", stuck ?? "a spinner", "every request is finished but the page still looks busy");
     }
@@ -385,6 +521,9 @@ export class Session {
 
   async settle(action: Action) {
     this.settled = action.do === "wait" && action.ms >= 1000 && this.network.waiting.length === 0;
+    if (this.settled && this.clock.timers() && this.standing([], texts(document.body)).some(({ rule }) => rule === "loading-ends")) {
+      if (await this.later(() => this.network.waiting.length > 0, 5000, 10_000)) this.settled = false;
+    }
   }
 
   snapshot(): Snapshot {
@@ -393,7 +532,9 @@ export class Session {
     const usable = all.filter((control) => !control.off);
     const lists = usable.filter(({ kind }) => kind === "list");
     const fields = usable.filter(({ kind, el }) => kind === "field" && !(el as HTMLInputElement).readOnly);
-    const problems = [...this.steps, ...this.standing(all, text)].filter((problem) => this.counts(problem));
+    const problems = [...this.steps, ...this.standing(all, text)]
+      .map(({ rule, where, message }) => ({ rule, where: where.toWellFormed(), message: message.toWellFormed() }))
+      .filter((problem) => this.counts(problem));
     return {
       clicks: alike(usable.filter(clickable)),
       fresh: usable.filter((control) => clickable(control) && this.fresh.has(control.key)).map(({ key }) => key),
