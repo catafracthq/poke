@@ -1,0 +1,33 @@
+{
+  "name": "@catafracthq/poke",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pokes your UI like an impatient person and tells you what broke. Tear, but for UI and UX.",
+  "type": "module",
+  "repository": { "type": "git", "url": "git+https://github.com/catafracthq/poke.git" },
+  "bin": { "poke": "src/cli.ts" },
+  "exports": {
+    ".": "./src/index.ts",
+    "./next/navigation": "./src/next/navigation.ts"
+  },
+  "files": ["src", "skills", "README.md"],
+  "engines": { "bun": ">=1.3" },
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "bun test test"
+  },
+  "dependencies": {
+    "@anomaly/tear": "0.4.0",
+    "@happy-dom/global-registrator": "21.0.4",
+    "happy-dom": "21.0.4",
+    "playwright-core": "1.66.1"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "^5"
+  }
+}
