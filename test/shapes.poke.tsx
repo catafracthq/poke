@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { poke } from "@catafracthq/poke";
+import { poke } from "@catafract/poke";
 
 const cover = { position: "absolute", left: 0, top: 0, width: 300, height: 40 } as const;
 const covered = (

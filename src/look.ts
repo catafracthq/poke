@@ -129,7 +129,8 @@ async function measureBundle() {
 
 async function shoot(page: Page, file: string) {
   await page.waitForTimeout(300);
-  await page.screenshot({ path: file, fullPage: true, animations: "disabled" });
+  const take = () => page.screenshot({ path: file, fullPage: true, animations: "disabled" });
+  await take().catch(() => page.waitForTimeout(500).then(take)).catch(() => page.waitForTimeout(2000).then(take));
 }
 
 export async function look(target: string, options: LookOptions): Promise<LookReport> {

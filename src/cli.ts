@@ -9,8 +9,8 @@ const HELP = `poke: pokes your UI like an impatient person and tells you what br
   poke look <file|url>  take pictures in Chromium and let Claude Haiku look at them
 
 poke test
-  --runs <n>            how many times to start over and poke again (default 100)
-  --max-steps <n>       how many pokes in one run (default: the file's maxSteps, or 16)
+  --runs <n>            at least how many times to start over and attack again (default 100)
+  --max-steps <n>       how many pokes in one run (default: the file's maxSteps, or 16, and more for a long form)
   --seed <n>            start from another seed
   --rule <name>         check only this rule, or 'rule: place' (repeat for more)
   --replay <token>      repeat one failure exactly
@@ -70,7 +70,19 @@ function show(report: Report, options: Options) {
   const name = relative(process.cwd(), report.file).replaceAll("\\", "/");
   const time = `${(report.ms / 1000).toFixed(1)} s`;
   if (report.status === "error") return print(`ERROR ${name}\n${report.error}\n`);
-  if (report.status === "pass") return print(`PASS ${name}: ${report.runs} runs, ${report.steps} pokes, ${time}\n`);
+  const attacks = () => {
+    for (const { request, ways, of } of report.attacked) print(`   attacked ${request} in ${ways} of ${of} ways`);
+    for (const button of report.unsent) print(`   never sent a request with ${button}`);
+    for (const button of report.off) print(`   never pressed ${button}: it was always off`);
+    for (const field of report.unused) print(`   never saw a field named ${JSON.stringify(field)}, so its values were not used`);
+    for (const { rule, where } of report.unsure) print(`   not counted: ${rule}: ${where}. It failed after other runs but not on a clean start, so something outlives the page, such as a global store or toasts. Reset it in mount`);
+    if (!report.attacked.length) print("   found no request to attack: Poke checked only what it could click and type");
+    print("");
+  };
+  if (report.status === "pass" || report.status === "unsure") {
+    print(`${report.status.toUpperCase()} ${name}: ${report.runs} runs, ${report.steps} pokes, ${time}`);
+    return attacks();
+  }
   print(`FAIL ${name}: ${report.findings.length} ${report.findings.length === 1 ? "problem" : "problems"} in ${time}\n`);
   report.findings.forEach((item, index) => {
     print(`${index + 1}. ${item.rule}`);
@@ -78,8 +90,9 @@ function show(report: Report, options: Options) {
     if (!item.steps.length) print("   steps: just open the page");
     item.steps.forEach((step, at) => print(`   ${at === 0 ? "steps:" : "      "} ${at + 1}. ${step}`));
     const bug = options.bug ? ` --bug ${quote(options.bug)}` : options.plantBug ? " --plant-bug" : "";
-    print(`   again:  poke test ${quote(name)}${bug} --rule ${quote(`${item.rule}: ${item.where}`)} --replay ${item.replay}\n`);
+    print(`   again:  bunx poke test ${quote(name)}${bug} --rule ${quote(`${item.rule}: ${item.where}`)} --replay ${item.replay}\n`);
   });
+  if (!options.replay) attacks();
   if (report.more) print("There may be more problems: fix these and run it again.\n");
 }
 
@@ -113,7 +126,7 @@ if (command === "test") {
     if (!values.json) show(report, options);
   }
   if (values.json) print(JSON.stringify(reports, null, 2));
-  process.exit(reports.some(({ status }) => status === "error") ? 3 : reports.some(({ status }) => status === "fail") ? 1 : 0);
+  process.exit(reports.some(({ status }) => status === "error" || status === "unsure") ? 3 : reports.some(({ status }) => status === "fail") ? 1 : 0);
 } else if (command === "look") {
   if (targets.length !== 1) quit("poke look needs one file or one address");
   if (/^https?:/.test(targets[0]!) && (values.bug || values["plant-bug"])) quit("--bug and --plant-bug need a poke file, not an address");

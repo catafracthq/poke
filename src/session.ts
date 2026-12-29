@@ -1,3 +1,4 @@
+import { targetOf } from "./attack.ts";
 import { changesData, label, Network, wire, type Call } from "./network.ts";
 import { controls, enterSends, isFake, hasDialog, inDialog, isEmpty, isSubmit, labelText, nameOf, perform, scopeOf, texts, valuesFor, visible, type Control } from "./page.ts";
 import type { Action, Poke, Problem, Snapshot } from "./types.ts";
@@ -27,10 +28,14 @@ const NOT_REASONS = "label,button,a,select,option,legend,h1,h2,h3,h4,h5,h6";
 const DOTS = /(…|\.\.\.)$/;
 const BUSY = /^(loading|saving|sending|cargando|guardando|enviando)\b/i;
 const DOING = /^((?!(some|any|every|no)thing\b)\p{L}+(ing|ando|iendo)|please wait|one moment|un momento|espera|espere)(?!\p{L})/iu;
-const FAILED = /\b(fail\w*|errors?|couldn[’']?t|could not|cannot|can[’']?t|didn[’']?t|did not|not|wrong|try again|fall[oóa]\w*|no se pudo|int[eé]nta\w*)(?!\p{L})/iu;
+const FAILED = /\b(fail\w*|errors?|couldn[’']?t|could not|cannot|can[’']?t|didn[’']?t|did not|not|wrong|try again|fall[oóa]\w*|no (se )?(pud\w*|pued\w*|podemos|logr\w*|fue posible|es posible|h[ae]\w* (podido|logrado))|trouble|int[eé]nta\w*)(?!\p{L})/iu;
 const isBusy = (text: string) => !FAILED.test(text) && (DOTS.test(text) ? BUSY.test(text) || DOING.test(text) : BUSY.test(text) && text.split(" ").length <= 4);
 
 const EMPTY = /required|missing|empty|blank|fill|enter|this field|obligatori|vac[ií]o|falta|complet|escrib|este campo/i;
+
+const NOTHING = /^(you have |there (is|are) |a[uú]n )?(no|nothing|empty|0|sin|ning[uú]n\w*|vac[ií]o)(?!\p{L})/iu;
+const EXCUSE = /conn|conex|internet|network|\bred\b|offline|serv|load|carg|access|acces|permis|respon|respues|refresh|retry|reintent|actualiz/i;
+const saysNothing = (text: string) => NOTHING.test(text) && !FAILED.test(text) && !EXCUSE.test(text);
 
 const TO_TOP = /\b(top|arriba|inicio)\b/i;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
@@ -46,6 +51,8 @@ const minus = (list: string[], ...known: Iterable<string>[]) => {
   const all = new Set(known.flatMap((set) => [...set]));
   return list.filter((text) => !all.has(text));
 };
+
+const origin = ({ by }: Call) => (by.startsWith("click ") ? by.split('"')[0]! : by);
 
 const clickable = ({ kind, off }: Control) => !off && kind !== "field" && kind !== "list";
 
@@ -67,6 +74,7 @@ function alike(all: Control[]): string[][] {
 interface Look {
   html: string;
   text: string[];
+  names: string[];
 }
 
 export class Session {
@@ -215,7 +223,7 @@ export class Session {
   private fakeFiles() {
     const { effects } = this;
     let files = 0;
-    this.swap(location, "reload", () => void effects.push("leave"));
+    for (const key of ["reload", "assign", "replace"]) this.swap(location, key, () => void effects.push("leave"));
     this.swap(URL, "createObjectURL", () => `blob:https://app.test/${++files}`);
     this.swap(URL, "revokeObjectURL", () => {});
     const send = HTMLAnchorElement.prototype.dispatchEvent;
@@ -234,6 +242,7 @@ export class Session {
     return {
       html: [document.body.innerHTML, document.title, location.href.replace(/#$/, ""), values, this.effects.length, started.length, waiting.length].join("\n"),
       text: texts(document.body),
+      names: controls(document).map(({ key }) => key),
     };
   }
 
@@ -259,8 +268,11 @@ export class Session {
   }
 
   async act(action: Action) {
+    this.network.cause = null;
     await this.step(action);
+    this.network.cause = null;
     this.checkDouble();
+    if (action.do === "click") this.checkAgain();
   }
 
   private async step(action: Action) {
@@ -288,6 +300,7 @@ export class Session {
       if (call) this.network.textNow = call.textBefore;
       const done = await this.network.finish(action.do, action.call);
       await this.clock.pause();
+      this.network.cause = null;
       this.shown.set(done.id, minus(texts(document.body), before.text));
       if (action.do !== "answer") await this.checkFailure(done, before);
       if (older) this.checkLate(done, older, before);
@@ -306,7 +319,7 @@ export class Session {
     await perform({ document, pause: () => this.clock.pause().then(() => void this.network.press++), values: this.spec.values }, action);
     await this.clock.pause();
     const fresh = this.network.started.slice(startedBefore);
-    if (required.length) await this.checkRequired(required, fresh, before);
+    if (required.length) await this.checkRequired(required, fresh, before, isSubmit(target!.el));
     if (action.do === "click" && target && !current) await this.checkClick(target, before);
   }
 
@@ -319,6 +332,7 @@ export class Session {
     const waiting = this.network.waiting.length > 0;
     const changed = () => this.look().html !== before.html || (document.activeElement !== target.el && document.activeElement !== document.body && document.activeElement !== null);
     if (changed() || (await this.changedLater(changed, before))) this.alive.add(target.key);
+    else if (this.isMain(target) && this.reasonFor(target.el)) return;
     else if (!waiting && !this.quietClicks.has(target.key) && !this.quietClicks.has("*")) this.add("click-does-something", target.key, "a click changes nothing on the page");
   }
 
@@ -331,6 +345,18 @@ export class Session {
     await this.clock.advance(1000);
     const [a, b, c] = [numbers(before), numbers(first), numbers(this.look())];
     return a.length !== c.length || a.some((item, at) => item !== b[at] && b[at] === c[at]);
+  }
+
+  private checkAgain() {
+    const { started, waiting, turn } = this.network;
+    const text = (call: Call) => `${call.by} ${label(call)} ${JSON.stringify(call.body)}`;
+    const twice = started.find((call) => {
+      if (call.turn !== turn || !call.by.startsWith("click ") || !changesData(call) || call.method === "PUT") return false;
+      const before = started.filter((old) => old.turn < turn && old.by === call.by && changesData(old));
+      const { turn: last } = before.at(-1) ?? {};
+      return before.some((old) => old.turn === last && waiting.includes(old) && text(old) === text(call));
+    });
+    if (twice) this.add("double-click-sends-once", twice.by.slice(6), `pressed again while the first request is still being sent, it sends the same request twice: ${label(twice)}`);
   }
 
   private checkDouble() {
@@ -348,8 +374,8 @@ export class Session {
   }
 
   private newerAnswered(call: Call | undefined): Call | undefined {
-    if (!call || changesData(call) || !call.by.startsWith("use ")) return;
-    const alike = (other: Call) => other.by === call.by && other.method === call.method && shape(other) === shape(call);
+    if (!call || changesData(call) || !/^(use|click) /.test(call.by)) return;
+    const alike = (other: Call) => origin(other) === origin(call) && other.method === call.method && shape(other) === shape(call);
     if (this.network.started.findLast(alike)?.url === call.url) return;
     return this.network.answered.find((other) => other.turn > call.turn && alike(other) && other.url !== call.url);
   }
@@ -358,9 +384,10 @@ export class Session {
     const { waiting, by } = this.network;
     const old = waiting.findIndex((call) => this.newerAnswered(call));
     if (old >= 0) return { again: null, call: old };
-    const twins = waiting.filter((call) => call.by.startsWith("use ") && waiting.some((other) => other.turn !== call.turn && other.by === call.by && shape(other) === shape(call) && other.url !== call.url));
+    const twins = waiting.filter((call) => !changesData(call) && /^(use|click) /.test(call.by) && waiting.some((other) => other.turn !== call.turn && origin(other) === origin(call) && shape(other) === shape(call) && other.url !== call.url));
     if (twins.length) return { again: null, call: waiting.indexOf(twins.at(-1)!) };
     const typing = by.startsWith("use ") && waiting.some((call) => call.by === by && !changesData(call));
+    if (by.startsWith("click ") && waiting.some((call) => call.by === by && !changesData(call))) return { again: by, call: null };
     return { again: typing ? by.slice(4) : null, call: null };
   }
 
@@ -380,15 +407,26 @@ export class Session {
       const now = texts(document.body);
       const same = Date.now() === start;
       const old = new Set([...call.textBefore, ...before.text].map(still));
-      const fresh = minus(now, call.textBefore, before.text).filter((text) => !isBusy(text) && (same || !old.has(still(text))));
+      const fresh = minus(now, call.textBefore, before.text).filter((text) => !isBusy(text) && (changesData(call) || !saysNothing(text)) && (same || !old.has(still(text))));
+      const back = now.filter((text) => FAILED.test(text) && !before.text.includes(text));
+      const named = controls(document).filter(({ name, key }) => FAILED.test(name) && !before.names.includes(key)).map(({ key }) => key);
+      fresh.push(...back, ...named);
       for (const text of fresh) this.failureText.add(text);
-      return fresh.length > 0 || now.some((text) => this.failureText.has(text)) || this.errors.length > this.errorsBefore || this.since("alert");
+      return fresh.length > 0 || now.some((text) => this.failureText.has(text)) || this.errors.length > this.errorsBefore || this.since("alert") || this.since("leave");
     };
     const movedOn = this.network.turn > call.turn;
     const replaced = /^(use |fill)/.test(call.by) && newer();
     if (replaced || (!changesData(call) && (newer() || movedOn))) return void said();
-    if (await this.later(() => said() || retried(), 1000, 10_000, 20_000)) return;
-    this.add("failed-request-says-so", `${call.method} ${call.path}`, `${label(call)} failed and the page shows no message`);
+    if (await this.later(() => said() || retried(), 1000)) return;
+    const sibling = () => this.network.waiting.findIndex((other) => other.turn === call.turn && other.by === call.by && !changesData(other));
+    for (let at = changesData(call) ? -1 : sibling(); at >= 0; at = sibling()) {
+      await this.network.finish("fail", at);
+      await this.clock.pause();
+      this.network.cause = null;
+    }
+    if (await this.later(() => said() || retried(), 10_000, 20_000)) return;
+    const empty = changesData(call) ? undefined : minus(texts(document.body), call.textBefore, before.text).find(saysNothing);
+    this.add("failed-request-says-so", `${call.method} ${call.path}`, `${label(call)} failed and the page ${empty ? `says "${empty}", as if there were none` : "shows no message"}`);
   }
 
   private requiredFor(target: Control, action: Action): Control[] {
@@ -414,11 +452,16 @@ export class Session {
     return `${el.className}|${el.getAttribute("style")}|${box?.className}|${box?.getAttribute("style")}|${said}`;
   }
 
-  private async checkRequired(required: Control[], fresh: Call[], before: Look) {
+  private async checkRequired(required: Control[], fresh: Call[], before: Look, submits: boolean) {
     const sent = fresh.find(changesData);
     if (sent) {
       const first = required.find(({ el }) => isEmpty(el)) ?? required[0]!;
       this.add("required-field-is-marked", first.key, `${label(sent)} was sent while this required field is empty`);
+      return;
+    }
+    const gone = submits && required.find(({ el }) => !el.isConnected);
+    if (gone) {
+      this.add("required-field-is-marked", gone.key, "the page moved on while this required field is empty");
       return;
     }
     const bubbled = () => this.since("bubble");
@@ -473,6 +516,7 @@ export class Session {
     const scope = scopeOf(el);
     if ([...doc.querySelectorAll(ALERTS)].some((alert) => visible(alert) && texts(alert).length > 0)) return true;
     for (const field of scope.querySelectorAll("[aria-invalid='true']")) {
+      if (visible(field)) return true;
       const ids = `${field.getAttribute("aria-describedby") ?? ""} ${field.getAttribute("aria-errormessage") ?? ""}`;
       if (ids.split(/\s+/).some((id) => id && doc.getElementById(id)?.textContent?.trim())) return true;
     }
@@ -543,6 +587,12 @@ export class Session {
       timers: this.clock.timers(),
       dialog: hasDialog(document),
       waiting: this.network.waiting.map(label),
+      targets: this.network.waiting.map(targetOf),
+      mains: all.filter((control) => this.isMain(control)).map(({ key }) => key),
+      submits: all.filter(({ el, name }) => isSubmit(el) && !isBusy(name)).map(({ key }) => key),
+      off: all.filter(({ off, kind, name, el }) => off && kind === "button" && name && !isBusy(name) && !el.closest("li,tr,[role='row'],[role='option']")).map(({ key }) => key),
+      empty: usable.some(({ kind, el }) => (kind === "list" || (kind === "field" && !(el as HTMLInputElement).readOnly)) && isEmpty(el)),
+      aim: null,
       race: this.race(),
       problems,
       text: text.join(" | ").slice(0, 2000).toWellFormed(),

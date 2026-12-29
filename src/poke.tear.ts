@@ -1,9 +1,11 @@
-import { appendFileSync } from "node:fs";
-import { assert, choice, g, generated, host, test } from "@anomaly/tear/mbt";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { assert, choice, host, test } from "@anomaly/tear/mbt";
+import { Attacker, emptyMemory, type Memory } from "./attack.ts";
 import { openDom, stubModules } from "./dom.ts";
 import { fileAt, findConfig, loadPoke, moduleFiles } from "./load.ts";
 import { RULES, Session } from "./session.ts";
-import type { Action, FieldInfo, Snapshot } from "./types.ts";
+import { offers } from "./offers.ts";
+import type { Action, Snapshot } from "./types.ts";
 
 const env = (name: string) => process.env[name] || undefined;
 const file = env("POKE_FILE")!;
@@ -23,12 +25,18 @@ if (wrong) throw new Error(`unknown rule ${wrong}`);
 const known = new Set(list("POKE_KNOWN") ?? []);
 const alive = new Set(list("POKE_ALIVE") ?? []);
 
+const memoryFile = env("POKE_MEMORY");
+const memory: Memory = memoryFile ? JSON.parse(readFileSync(memoryFile, "utf8")) : emptyMemory();
+const attacker = new Attacker(memory, Number(env("POKE_SEAT") ?? 0), Object.keys(spec.values ?? {}));
+
 let session: Session | undefined;
 const rejected = (error: unknown) => session?.error(error);
 process.on("uncaughtException", (error) => session?.error(error));
 
 interface App {
   session: Session;
+  page: Snapshot;
+  heard: number;
   steps: { action: Action; clicks: string[]; text: string }[];
 }
 
@@ -52,67 +60,50 @@ const ui = host<App, Action, null, Snapshot>({
     session = new Session(spec, clock, alive, only, known);
     await session.open(ctx.bug);
     session.remember();
-    return { session, steps: [] };
+    const page = session.snapshot();
+    const { started } = session.network;
+    attacker.start(page, started);
+    page.aim = attacker.aim(page, offers(page).map(([action]) => action));
+    return { session, page, heard: started.length, steps: [] };
   },
   async act(app, action) {
     await app.session.act(action);
     await app.session.settle(action);
     app.session.remember();
+    const page = app.session.snapshot();
+    const { started } = app.session.network;
+    attacker.saw(action, page, started.slice(app.heard));
+    app.heard = started.length;
+    page.aim = attacker.aim(page, offers(page).map(([option]) => option));
+    app.page = page;
     if (trace) {
-      const { clicks, text } = app.session.snapshot();
+      const { clicks, text } = page;
       app.steps.push({ action, clicks: clicks.flat(), text });
     }
     return null;
   },
-  observe: (app) => app.session.snapshot(),
+  observe: (app) => app.page,
   async close(app) {
+    attacker.finish();
+    if (trace) writeFileSync(`${trace}.memory`, JSON.stringify(memory));
     if (trace) appendFileSync(trace, `${JSON.stringify({ alive: [...app.session.alive], steps: app.steps })}\n`);
     await app.session.close();
     session = undefined;
   },
 });
 
-const pairs = (items: FieldInfo[]) => items.flatMap(({ key, values }) => values.map((value) => ({ on: key, value })));
-
-function choices(page: Snapshot) {
-  const out = [generated("wait", g.object({ do: "wait" as const, ms: g.element([300, 1000, 5000]) }), page.timers ? (page.race.again ? 40 : 8) : 1)];
-  const add = (item: any) => void out.push(item);
-  const anyClick = page.clicks.length ? g.oneOf(...page.clicks.map((group) => g.element(group))) : null;
-  if (anyClick) add(generated("click", g.object({ do: "click" as const, on: anyClick }), 7));
-  if (page.fields.length) {
-    const keys = page.fields.map(({ key }) => key);
-    const typing = pairs(page.fields).map((pair) => ({ do: "type" as const, ...pair }));
-    add(generated("type", g.element(typing), 6));
-    add(generated("fill", g.object({ do: "fill" as const, except: g.element([null, ...keys]) }), 3));
-    add(generated("enter", g.object({ do: "enter" as const, on: g.element(keys) }), 1));
-  }
-  if (page.picks.length) add(generated("pick", g.element(pairs(page.picks).map((pair) => ({ do: "pick" as const, ...pair }))), 3));
-  if (anyClick) add(generated("double", g.object({ do: "double click" as const, on: anyClick }), 2));
-  if (page.fresh.length) add(generated("click new", g.object({ do: "click" as const, on: g.element(page.fresh) }), 7));
-  if (page.waiting.length) {
-    const last = page.waiting.length - 1;
-    const call = g.int(0, last);
-    add(choice({ do: "answer all" as const }, 6));
-    add(generated("answer", g.object({ do: "answer" as const, call: g.oneOf(g.constant(last), call) }), 5));
-    add(generated("fail", g.object({ do: "fail" as const, call }), 2));
-    add(generated("cut", g.object({ do: "cut" as const, call }), 1));
-  }
-  const again = pairs([...page.fields, ...page.picks].filter(({ key }) => key === page.race.again));
-  if (again.length && !page.timers) {
-    const how = page.race.again!.startsWith("list") ? ("pick" as const) : ("type" as const);
-    add(generated("type again", g.element(again.map((pair) => ({ do: how, ...pair }))), 20));
-  }
-  if (page.race.call !== null) add(choice({ do: "answer" as const, call: page.race.call }, 40));
-  if (page.dialog) add(choice({ do: "escape" as const }, 1));
-  return out;
-}
-
 export default test<Action, undefined, { ui: typeof ui }>({
   id: spec.id,
-  maxSteps: spec.maxSteps ?? 16,
+  maxSteps: Math.max(spec.maxSteps ?? 16, Number(env("POKE_STEPS") ?? 0)),
   ...(spec.bug ? { bug: spec.bug } : {}),
   hosts: { ui },
-  choices: (w) => choices(w.snapshots.ui) as any,
+  choices(w) {
+    const page = w.snapshots.ui;
+    const all = offers(page);
+    const total = all.reduce((sum, [, weight]) => sum + weight, 0);
+    const aim = page.aim && JSON.stringify(page.aim.action);
+    return all.map(([action, weight]) => choice(action, JSON.stringify(action) === aim ? total * (page.aim!.sure ? 1000 : 6) : weight));
+  },
   act: (w, action) => void w.hosts.ui.send(action),
   check(w) {
     const { problems } = w.snapshots.ui;

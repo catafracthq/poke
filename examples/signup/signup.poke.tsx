@@ -1,5 +1,5 @@
 import { createRoot } from "react-dom/client";
-import { poke } from "@catafracthq/poke";
+import { poke } from "@catafract/poke";
 import { Signup } from "./signup.tsx";
 
 export default poke({

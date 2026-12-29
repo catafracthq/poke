@@ -20,7 +20,7 @@ test("exit 1 with steps, and the printed command repeats the failure", () => {
   const { exitCode, out } = poke("test", signup, "--runs", "20", "--bug", "silent-failure");
   expect(exitCode).toBe(1);
   expect(out).toContain("failed-request-says-so");
-  const again = /again: +poke (.+)/.exec(out)![1]!;
+  const again = /again: +bunx poke (.+)/.exec(out)![1]!;
   const { stdout, exitCode: code } = Bun.spawnSync(["sh", "-c", `"${process.execPath.replaceAll("\\", "/")}" src/cli.ts ${again}`], { cwd: root });
   expect(code).toBe(1);
   expect(stdout.toString()).toContain("failed and the page shows no message");
@@ -47,7 +47,7 @@ const page = (name: string, html: string, more = "") => {
   write(html);
   return { file, write };
 };
-const again = (out: string) => /again: +poke (.+)/.exec(out)![1]!;
+const again = (out: string) => /again: +bunx poke (.+)/.exec(out)![1]!;
 const shell = (line: string) => {
   const { exitCode, stdout } = Bun.spawnSync(["sh", "-c", `"${process.execPath.replaceAll("\\", "/")}" src/cli.ts ${line}`], { cwd: root });
   return { exitCode, out: stdout.toString() };

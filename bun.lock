@@ -3,7 +3,7 @@
   "configVersion": 0,
   "workspaces": {
     "": {
-      "name": "@catafracthq/poke",
+      "name": "@catafract/poke",
       "dependencies": {
         "@anomaly/tear": "0.4.0",
         "@happy-dom/global-registrator": "21.0.4",

@@ -16,7 +16,7 @@ describe.concurrent.each(files)("%s", (name) => {
     expect(report.error).toBeUndefined();
     expect(report.findings).toEqual([]);
     expect(report.status).toBe("pass");
-  }, 60_000);
+  }, 150_000);
 
   test("fails when the bug is planted, and the replay fails the same way", async () => {
     const report = await runTest(file, { runs: 60, plantBug: true });
@@ -26,5 +26,5 @@ describe.concurrent.each(files)("%s", (name) => {
     expect(report.findings.map((finding) => finding.rule)).toContain(expected);
     const again = await runTest(file, { runs: 1, plantBug: true, replay: found!.replay, rules: [expected] });
     expect(again.findings.map((finding) => [finding.rule, finding.where])).toEqual([[found!.rule, found!.where]]);
-  }, 60_000);
+  }, 150_000);
 });

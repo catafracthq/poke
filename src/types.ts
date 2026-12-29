@@ -70,6 +70,12 @@ export interface Snapshot {
   timers: number;
   dialog: boolean;
   waiting: string[];
+  targets: string[];
+  mains: string[];
+  submits: string[];
+  off: string[];
+  empty: boolean;
+  aim: { action: Action; sure: boolean } | null;
   race: { again: string | null; call: number | null };
   problems: Problem[];
   text: string;

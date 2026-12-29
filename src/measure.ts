@@ -41,7 +41,8 @@ function coverAt(owner: Element, x: number, y: number): Element | undefined {
 
 function floats(el: Element, owner: Element): boolean {
   for (let node: Element | null = el; node && !node.contains(owner); node = node.parentElement) {
-    if (["fixed", "sticky"].includes(getComputedStyle(node).position) || node.matches(POPUP)) return true;
+    const { position } = getComputedStyle(node);
+    if (["fixed", "sticky"].includes(position) || node.matches(POPUP) || (position === "absolute" && node.querySelector(POPUP))) return true;
   }
   return false;
 }

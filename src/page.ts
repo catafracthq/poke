@@ -171,11 +171,20 @@ export function valuesFor(el: HTMLInputElement | HTMLTextAreaElement, own?: stri
     week: "2026-W03",
     "datetime-local": "2026-01-15T10:30",
   };
-  if (type === "number") return ["7", "", "0", "-1"];
+  const { placeholder } = el;
+  if (type === "number") {
+    const { min, max } = el as HTMLInputElement;
+    const seven = (min === "" || Number(min) <= 7) && (max === "" || Number(max) >= 7);
+    return [...new Set([seven ? "7" : min || max, "", "0", "-1"])];
+  }
   if (type === "email") return [good.email!, "", "ana"];
   if (["date", "time", "month", "week", "datetime-local"].includes(type)) return [good[type]!, ""];
   if (good[type]) return [good[type]!, ""];
-  return ["Ana", "", "Bo", " ", "7", "<b>Ana</b>", "Ana ".repeat(40).trim()];
+  const dates: Record<string, string> = { "MM/YY": "12/30", "MM/AA": "12/30", "DD/MM/YYYY": "15/01/2026", "DD/MM/AAAA": "15/01/2026", "MM/DD/YYYY": "01/15/2026", "YYYY-MM-DD": "2026-01-15" };
+  const shown = /\d/.test(placeholder) ? placeholder.replace(/^(e\.?g\.?|ej\.?|ejemplo|example):? */i, "") : dates[placeholder.toUpperCase()];
+  if (shown) return [shown, "", "Ana", " "];
+  const long = el.minLength > 3 ? "Ana ".repeat(el.minLength).slice(0, el.minLength - 1) + "a" : "Ana";
+  return [long, "", "Bo", " ", "7", "<b>Ana</b>", "Ana ".repeat(40).trim()];
 }
 
 export function setValue(el: HTMLElement, value: string) {

@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { poke, type Poke } from "@catafracthq/poke";
+import { poke, type Poke } from "@catafract/poke";
 
 export function fixture(id: string, bug: string, page: (broken: boolean) => ReactNode, more: Partial<Poke> = {}) {
   return poke({

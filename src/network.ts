@@ -54,6 +54,7 @@ export class Network {
   press = 0;
   value: string | null = null;
   heard = "";
+  cause: Call | null = null;
   textNow = new Set<string>();
   private state: unknown;
 
@@ -75,11 +76,11 @@ export class Network {
         query: Object.fromEntries(url.searchParams),
         headers: Object.fromEntries(new Headers(init.headers ?? request?.headers)),
         body: readBody(init.body ?? (request && bodies.get(request))),
-        by: this.by,
-        turn: this.turn,
-        press: this.press,
+        by: this.cause?.by ?? this.by,
+        turn: this.cause?.turn ?? this.turn,
+        press: this.cause?.press ?? this.press,
         at: Date.now(),
-        value: this.value,
+        value: this.cause ? this.cause.value : this.value,
         textBefore: this.textNow,
         resolve,
         reject,
@@ -109,6 +110,7 @@ export class Network {
   async finish(how: "answer" | "fail" | "cut", index: number): Promise<Call> {
     const call = this.take(index);
     call.failed = how !== "answer";
+    this.cause = call;
     if (how === "cut") {
       call.reject(new TypeError("Failed to fetch"));
       return call;
